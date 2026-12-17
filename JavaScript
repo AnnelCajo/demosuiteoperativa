@@ -1,0 +1,80 @@
+const norm = c => String(c || '').replace(/\s+/g, '').toUpperCase();
+const json = o => ContentService.createTextOutput(JSON.stringify(o))
+  .setMimeType(ContentService.MimeType.JSON);
+const leer = t => { try { return JSON.parse(t); } catch (e) { return null; } };
+
+function hojas() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const principal = ss.getSheets()[0];
+  const papelera = ss.getSheetByName('Eliminadas')
+    || ss.insertSheet('Eliminadas', ss.getSheets().length);
+  return { principal, papelera };
+}
+
+function codigosEliminados(papelera) {
+  if (papelera.getLastRow() === 0) return [];
+  return papelera.getDataRange().getValues().map(f => norm(f[0])).filter(Boolean);
+}
+
+function doGet() {
+  const { principal, papelera } = hojas();
+  const borrados = codigosEliminados(papelera);
+  const activos = principal.getDataRange().getValues().slice(1)
+    .map(f => leer(f[1]))
+    .filter(r => r && !borrados.includes(norm(r.codigo)));
+  return json(activos.concat(borrados.map(c => ({ codigo: c, eliminada: true }))));
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const p = JSON.parse(e.postData.contents);
+    const { principal, papelera } = hojas();
+    const codigo = norm(p.codigo || p.cotizacion || p.ot);
+    if (!codigo) return json({ ok: false, error: 'Falta el código' });
+
+    if (principal.getLastRow() === 0) {
+      principal.appendRow(['CODIGO_OT', 'JSON_COMPLETO', 'FECHA_ACTUALIZACION']);
+    }
+
+    const data = principal.getDataRange().getValues();
+    const filas = [];
+    for (let i = 1; i < data.length; i++) {
+      const r = leer(data[i][1]);
+      const colA = norm(data[i][0]);
+      if ((r && (norm(r.codigo) === codigo || norm(r.cotizacion) === codigo)) || colA === codigo) {
+        filas.push(i);
+      }
+    }
+
+    const ahora = new Date().toLocaleString('es-PE');
+
+    if (p.accion === 'eliminar' || p.action === 'delete') {
+      if (filas.length === 0) {
+        papelera.appendRow([codigo, '', ahora]);
+      } else {
+        filas.reverse().forEach(i => {
+          papelera.appendRow([codigo, data[i][1], ahora]);
+          principal.deleteRow(i + 1);
+        });
+      }
+      return json({ ok: true, eliminado: true });
+    }
+
+    if (codigosEliminados(papelera).includes(codigo)) {
+      return json({ ok: false, error: 'Registro eliminado' });
+    }
+
+    const fila = [p.ot ? 'OT-' + p.ot : (p.codigo || codigo), JSON.stringify(p), ahora];
+    if (filas.length) {
+      principal.getRange(filas[0] + 1, 1, 1, 3).setValues([fila]);
+    } else {
+      principal.appendRow(fila);
+    }
+
+    return json({ ok: true });
+  } finally {
+    lock.releaseLock();
+  }
+}
